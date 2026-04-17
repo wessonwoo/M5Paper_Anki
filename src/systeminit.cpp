@@ -21,40 +21,12 @@ void WaitForUser(void) {
     }
 }
 
-void Screen_Test(void) {
-    Serial.println("Start Screen Life Test...");
-    _initcanvas.createCanvas(540, 960);
-    _initcanvas.setTextSize(4);
-    delay(1000);
-    float min = 0;
-    while (1) {
-        for (uint8_t pos = 0; pos < 2; pos++) {
-            for (uint8_t index = 0; index < 16; index++) {
-                _initcanvas.fillRect(0, index * 60, 540, 60, index);
-            }
-            int possition = random(960);
-            _initcanvas.drawString("Test Time: " + String(min) + "min", 20,
-                                   possition);
-            _initcanvas.pushCanvas(0, 0, UPDATE_MODE_GC16);
-            delay(10000);
-            for (uint8_t index = 0; index < 16; index++) {
-                _initcanvas.fillRect(0, index * 60, 540, 60, (15 - index));
-            }
-            _initcanvas.drawString("Test Time: " + String(min) + "min", 20,
-                                   possition);
-            _initcanvas.pushCanvas(0, 0, UPDATE_MODE_GC16);
-            delay(10000);
-        }
-        min += 1;
-    }
-}
-
 void SysInit_Start(void) {
     bool ret = false;
     Serial.begin(115200);
     Serial.flush();
     delay(50);
-    Serial.print("M5EPD initializing...");
+    Serial.print("ePaperAnki initializing...");
 
     pinMode(M5EPD_EXT_PWR_EN_PIN, OUTPUT);
     pinMode(M5EPD_EPD_PWR_EN_PIN, OUTPUT);
@@ -64,8 +36,6 @@ void SysInit_Start(void) {
     delay(100);
 
     M5.enableEXTPower();
-    // M5.disableEPDPower();
-    // delay(500);
     M5.enableEPDPower();
     delay(1000);
 
@@ -75,29 +45,20 @@ void SysInit_Start(void) {
     M5.EPD.SetRotation(M5EPD_Driver::ROTATE_90);
     M5.TP.SetRotation(GT911::ROTATE_90);
 
-    if (!digitalRead(39)) {
-        delay(10);
-        if (!digitalRead(39)) {
-            Screen_Test();
-        }
-    }
-
     xTaskCreatePinnedToCore(SysInit_Loading, "SysInit_Loading", 4096, NULL, 5, NULL, 1);
     vTaskDelay(50);
     vTaskPrioritySet(NULL, 10);
-    // SysInit_UpdateInfo("Initializing SD card...");
-    bool is_factory_test;
+
+    // Initialize SD card (required for Anki database)
+    SysInit_UpdateInfo("Initializing SD card...");
     ret = SD.begin(4, *M5.EPD.GetSPI(), 20000000);
     if (ret == false) {
-        is_factory_test = true;
-        SetInitStatus(0, 0);
-        // log_e("Failed to initialize SD card.");
-        // SysInit_UpdateInfo("[ERROR] Failed to initialize SD card.");
-        // WaitForUser();
-    } else {
-        is_factory_test = SD.exists("/__factory_test_flag__");
+        log_e("Failed to initialize SD card.");
+        SysInit_UpdateInfo("[WARN] SD card not found.");
+        // Continue anyway - the Anki frame will show an error message
     }
 
+    // Initialize Touch pad
     SysInit_UpdateInfo("Initializing Touch pad...");
     if (M5.TP.begin(21, 22, 36) != ESP_OK) {
         SetInitStatus(1, 0);
@@ -110,82 +71,59 @@ void SysInit_Start(void) {
     M5.BatteryADCBegin();
     LoadSetting();
 
-    if ((!is_factory_test) && SD.exists("/font.ttf")) {
+    // Load TTF font from SD card for Chinese/Japanese support
+    SysInit_UpdateInfo("Loading fonts...");
+    if (SD.exists("/font.ttf")) {
         _initcanvas.loadFont("/font.ttf", SD);
         SetTTFLoaded(true);
+        log_d("TTF font loaded from SD card");
     } else {
         _initcanvas.loadFont(binaryttf, sizeof(binaryttf));
         SetTTFLoaded(false);
-        SetLanguage(LANGUAGE_EN);
-        is_factory_test = true;
-    }
-    taskYIELD();
-
-    if (is_factory_test) {
-        SysInit_UpdateInfo("$OK");
-    } else {
-        SysInit_UpdateInfo("Initializing system...");
+        log_d("Using built-in font (no /font.ttf on SD)");
     }
     taskYIELD();
 
     _initcanvas.createRender(26, 128);
 
-    Frame_Main *frame_main = new Frame_Main();
-    EPDGUI_PushFrame(frame_main);
-    Frame_FactoryTest *frame_factorytest = new Frame_FactoryTest();
-    EPDGUI_AddFrame("Frame_FactoryTest", frame_factorytest);
-    if (!is_factory_test) {
-        Frame_Setting *frame_setting = new Frame_Setting();
-        EPDGUI_AddFrame("Frame_Setting", frame_setting);
-        Frame_Setting_Wallpaper *frame_wallpaper =
-            new Frame_Setting_Wallpaper();
-        EPDGUI_AddFrame("Frame_Setting_Wallpaper", frame_wallpaper);
-        Frame_Setting_Language *frame_language = new Frame_Setting_Language();
-        EPDGUI_AddFrame("Frame_Setting_Language", frame_language);
-        Frame_Keyboard *frame_keyboard = new Frame_Keyboard(0);
-        EPDGUI_AddFrame("Frame_Keyboard", frame_keyboard);
-        Frame_WifiScan *frame_wifiscan = new Frame_WifiScan();
-        EPDGUI_AddFrame("Frame_WifiScan", frame_wifiscan);
-        Frame_WifiPassword *frame_wifipassword = new Frame_WifiPassword();
-        EPDGUI_AddFrame("Frame_WifiPassword", frame_wifipassword);
-        Frame_Lifegame *frame_lifegame = new Frame_Lifegame();
-        EPDGUI_AddFrame("Frame_Lifegame", frame_lifegame);
-        Frame_Compare *frame_compare = new Frame_Compare();
-        EPDGUI_AddFrame("Frame_Compare", frame_compare);
-        Frame_Home *frame_home = new Frame_Home();
-        EPDGUI_AddFrame("Frame_Home", frame_home);
-
-        if (isWiFiConfiged()) {
-            SysInit_UpdateInfo("Connect to " + GetWifiSSID() + "...");
-            WiFi.begin(GetWifiSSID().c_str(), GetWifiPassword().c_str());
-            uint32_t t = millis();
-            while (1) {
-                if (millis() - t > 8000) {
-                    break;
-                }
-
-                if (WiFi.status() == WL_CONNECTED) {
-                    frame_wifiscan->SetConnected(GetWifiSSID(), WiFi.RSSI());
-                    break;
-                }
-
-                vTaskDelay(500);
+    // Try NTP sync if WiFi is configured
+    if (isWiFiConfiged()) {
+        SysInit_UpdateInfo("Syncing time...");
+        WiFi.begin(GetWifiSSID().c_str(), GetWifiPassword().c_str());
+        uint32_t t = millis();
+        while (1) {
+            if (millis() - t > 8000) {
+                log_d("WiFi connection timeout");
+                break;
             }
+            if (WiFi.status() == WL_CONNECTED) {
+                log_d("WiFi connected, syncing NTP...");
+                SyncNTPTime();
+                // Disconnect WiFi to save power (we only needed time sync)
+                WiFi.disconnect(true);
+                WiFi.mode(WIFI_OFF);
+                break;
+            }
+            vTaskDelay(500);
         }
     }
 
-    log_d("done");
+    SysInit_UpdateInfo("Starting ePaperAnki...");
+    taskYIELD();
+
+    // Create and push the Anki frame directly - no factory test menus
+    Frame_Anki *frame_anki = new Frame_Anki();
+    EPDGUI_PushFrame(frame_anki);
+    EPDGUI_AddFrame("Frame_Anki", frame_anki);
+
+    log_d("ePaperAnki init done");
 
     while (uxQueueMessagesWaiting(xQueue_Info)) {
         vTaskDelay(100);
     }
 
-    if (!is_factory_test) {
-        SysInit_UpdateInfo("$OK");
-    }
-
+    SysInit_UpdateInfo("$OK");
     Serial.println("OK");
-
     delay(500);
 }
 
